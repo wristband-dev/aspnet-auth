@@ -39,6 +39,7 @@
 - [Return URL Validation in Callback()](#return-url-validation-in-callback)
 - [Login State Cookie Changes](#login-state-cookie-changes)
 - [Zero JWT Clock Skew](#zero-jwt-clock-skew)
+- [Multi-Strategy Policies Stop at the First Credential Sent](#multi-strategy-policies-stop-at-the-first-credential-sent)
 
 <br>
 
@@ -190,6 +191,30 @@ No code or config changes are needed for the following:
 The `WristbandJwt` policy, and the JWT strategy of multi-strategy policies, now reject Bearer tokens as soon as they expire. In 4.x, they were accepted for up to 5 minutes after their `exp` claim, which is the .NET default clock skew. This matches the Wristband JWT SDKs for other languages.
 
 No code or config changes are needed. If your clients only refresh their access tokens after a request fails, they will now see a `401 Unauthorized` up to 5 minutes sooner.
+
+<br>
+
+## Multi-Strategy Policies Stop at the First Credential Sent
+
+Policies with more than one auth strategy (e.g. `[AuthStrategy.Session, AuthStrategy.Jwt]`) still check the strategies in order. In 4.x, a request passed if any strategy succeeded. In 5.x, a strategy is skipped only when the request doesn't carry its credential:
+
+- `Session` is skipped when the request has no session cookie.
+- `Jwt` is skipped when the request has no `Authorization` header.
+
+When a credential is present but fails, the request is rejected right away, and later strategies aren't tried. A CSRF failure returns `403 Forbidden`. Every other failure returns `401 Unauthorized`.
+
+| Configured strategies | Request sent | 4.x | 5.x |
+|---|---|---|---|
+| `Session`, `Jwt` | Both, CSRF header wrong, token valid | `200` | `403` |
+| `Jwt`, `Session` | Both, token expired, session valid | `200` | `401` |
+| `Session`, `Jwt` | Bearer token only, valid | `200` | `200` |
+| Either order | Neither | `401` | `401` |
+
+No code or config changes are needed if each client sends only one credential. Single-strategy policies are unchanged.
+
+> **⚠️ Important:**
+>
+> If a client sends both a session cookie and a Bearer token, make sure the credential for the first configured strategy is valid. For example, a browser that still has a session cookie but calls an API with a Bearer token is checked against the session first.
 
 <br>
 
