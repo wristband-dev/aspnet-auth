@@ -45,7 +45,7 @@ public class LoginStateHandlerTests
             httpContext,
             loginState,
             TestLoginStateSecret,
-            false);
+            false, null);
 
         var cookies = httpContext.Response.Headers.GetCommaSeparatedValues("Set-Cookie");
         var loginStateCookie = cookies.Single(c => c.StartsWith("login#state123#"));
@@ -71,7 +71,7 @@ public class LoginStateHandlerTests
             requestCookies: cookies
         );
 
-        var loginStateCookie = mLoginStateHandler.GetAndClearLoginStateCookie(httpContext, false);
+        var loginStateCookie = mLoginStateHandler.GetAndClearLoginStateCookie(httpContext, false, null);
 
         Assert.Equal("encryptedValue", loginStateCookie);
 
@@ -95,7 +95,7 @@ public class LoginStateHandlerTests
             new Dictionary<string, object> { { "test", "value" } });
         var httpContext = TestUtils.setupHttpContext("example.com");
 
-        mLoginStateHandler.CreateLoginStateCookie(httpContext, originalState, TestLoginStateSecret, true);
+        mLoginStateHandler.CreateLoginStateCookie(httpContext, originalState, TestLoginStateSecret, true, null);
 
         var cookies = httpContext.Response.Headers.GetCommaSeparatedValues("Set-Cookie");
         var loginStateCookie = cookies.Single(c => c.StartsWith("login#state123#"));
@@ -138,7 +138,7 @@ public class LoginStateHandlerTests
         var shortSecret = "abcdefghijklmnopqrst";
 
         var ex = Assert.Throws<ArgumentException>(() =>
-            mLoginStateHandler.CreateLoginStateCookie(httpContext, loginState, shortSecret, false));
+            mLoginStateHandler.CreateLoginStateCookie(httpContext, loginState, shortSecret, false, null));
         Assert.Contains("must be at least 32 characters long", ex.Message);
     }
 
@@ -154,7 +154,7 @@ public class LoginStateHandlerTests
             null);
 
         var ex = Assert.Throws<ArgumentException>(() =>
-            mLoginStateHandler.CreateLoginStateCookie(httpContext, loginState, "", false));
+            mLoginStateHandler.CreateLoginStateCookie(httpContext, loginState, "", false, null));
         Assert.Contains("must be at least 32 characters long", ex.Message);
     }
 
@@ -170,7 +170,7 @@ public class LoginStateHandlerTests
             null);
 
         var ex = Assert.Throws<ArgumentException>(() =>
-            mLoginStateHandler.CreateLoginStateCookie(httpContext, loginState, null!, false));
+            mLoginStateHandler.CreateLoginStateCookie(httpContext, loginState, null!, false, null));
         Assert.Contains("must be at least 32 characters long", ex.Message);
     }
 
@@ -208,7 +208,8 @@ public class LoginStateHandlerTests
     [Fact]
     public void DecryptLoginState_WithInvalidEncryptedStateFormat_ThrowsArgumentException()
     {
-        var invalidEncryptedState = "invalidFormatWithoutPipe";
+        // Shorter than the nonce and auth tag.
+        var invalidEncryptedState = Convert.ToBase64String(new byte[27]);
 
         var ex = Assert.Throws<ArgumentException>(() =>
             mLoginStateHandler.DecryptLoginState(invalidEncryptedState, TestLoginStateSecret));
@@ -231,7 +232,7 @@ public class LoginStateHandlerTests
         Assert.Equal(32, exactSecret.Length);
 
         // Should not throw
-        mLoginStateHandler.CreateLoginStateCookie(httpContext, loginState, exactSecret, false);
+        mLoginStateHandler.CreateLoginStateCookie(httpContext, loginState, exactSecret, false, null);
 
         var cookies = httpContext.Response.Headers.GetCommaSeparatedValues("Set-Cookie");
         var loginStateCookie = cookies.Single(c => c.StartsWith("login#state123#"));
@@ -254,7 +255,7 @@ public class LoginStateHandlerTests
         Assert.True(longSecret.Length > 32);
 
         // Should work fine - uses SHA256 to derive 32-byte key
-        mLoginStateHandler.CreateLoginStateCookie(httpContext, loginState, longSecret, false);
+        mLoginStateHandler.CreateLoginStateCookie(httpContext, loginState, longSecret, false, null);
 
         var cookies = httpContext.Response.Headers.GetCommaSeparatedValues("Set-Cookie");
         var loginStateCookie = cookies.Single(c => c.StartsWith("login#state123#"));
@@ -282,7 +283,7 @@ public class LoginStateHandlerTests
             "https://example.com/callback",
             string.Empty,
             null);
-        mLoginStateHandler.CreateLoginStateCookie(httpContext, loginState, TestLoginStateSecret, false);
+        mLoginStateHandler.CreateLoginStateCookie(httpContext, loginState, TestLoginStateSecret, false, null);
 
         var deletedCookies = httpContext.Response.Headers.GetCommaSeparatedValues("Set-Cookie")
             .Where(c => c.Contains("max-age=0", StringComparison.OrdinalIgnoreCase))
@@ -310,7 +311,7 @@ public class LoginStateHandlerTests
     {
         var httpContext = TestUtils.setupHttpContext("example.com");
 
-        var result = mLoginStateHandler.GetAndClearLoginStateCookie(httpContext, false);
+        var result = mLoginStateHandler.GetAndClearLoginStateCookie(httpContext, false, null);
 
         Assert.Equal(string.Empty, result);
     }
@@ -331,8 +332,102 @@ public class LoginStateHandlerTests
             requestCookies: cookies
         );
 
-        var result = mLoginStateHandler.GetAndClearLoginStateCookie(httpContext, false);
+        var result = mLoginStateHandler.GetAndClearLoginStateCookie(httpContext, false, null);
 
         Assert.Equal("newerValue", result);
+    }
+
+    [Fact]
+    public void GetAndClearLoginStateCookie_DoesNotClearCookiesForOtherStates()
+    {
+        var timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var cookies = new Dictionary<string, string>
+        {
+            { $"login#testState#{timestamp}", "encryptedValue" },
+            { $"login#otherTabState#{timestamp - 1000}", "otherTabValue" },
+        };
+        var httpContext = TestUtils.setupHttpContext("example.com", queryString: "state=testState", requestCookies: cookies);
+
+        mLoginStateHandler.GetAndClearLoginStateCookie(httpContext, false, null);
+
+        var deletedCookies = httpContext.Response.Headers.GetCommaSeparatedValues("Set-Cookie")
+            .Where(c => c.Contains("max-age=0", StringComparison.OrdinalIgnoreCase))
+            .Select(c => c.Split('=')[0].Trim())
+            .ToList();
+        Assert.Equal(new[] { $"login#testState#{timestamp}" }, deletedCookies);
+    }
+
+    [Fact]
+    public void GetAndClearLoginStateCookie_WithNoMatchingCookie_ClearsNothing()
+    {
+        var cookies = new Dictionary<string, string>
+        {
+            { $"login#otherTabState#{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}", "otherTabValue" },
+        };
+        var httpContext = TestUtils.setupHttpContext("example.com", queryString: "state=testState", requestCookies: cookies);
+
+        var result = mLoginStateHandler.GetAndClearLoginStateCookie(httpContext, false, null);
+
+        Assert.Equal(string.Empty, result);
+        Assert.Empty(httpContext.Response.Headers.GetCommaSeparatedValues("Set-Cookie"));
+    }
+
+    [Fact]
+    public void DecryptLoginState_WithTamperedCookie_ThrowsCryptographicException()
+    {
+        var encrypted = Convert.FromBase64String(EncryptForTest(TestLoginStateSecret));
+        encrypted[^1] ^= 0x01;
+
+        Assert.ThrowsAny<CryptographicException>(() =>
+            mLoginStateHandler.DecryptLoginState(Convert.ToBase64String(encrypted), TestLoginStateSecret));
+    }
+
+    [Fact]
+    public void DecryptLoginState_WithTamperedAuthTag_ThrowsCryptographicException()
+    {
+        var encrypted = Convert.FromBase64String(EncryptForTest(TestLoginStateSecret));
+        encrypted[12] ^= 0x01;
+
+        Assert.ThrowsAny<CryptographicException>(() =>
+            mLoginStateHandler.DecryptLoginState(Convert.ToBase64String(encrypted), TestLoginStateSecret));
+    }
+
+    [Fact]
+    public void DecryptLoginState_WithDifferentSecret_ThrowsCryptographicException()
+    {
+        var encryptedValue = EncryptForTest(TestLoginStateSecret);
+
+        Assert.ThrowsAny<CryptographicException>(() =>
+            mLoginStateHandler.DecryptLoginState(encryptedValue, new string('b', 32)));
+    }
+
+    // Login state cookies created by 4.x were AES-CBC encrypted, with the value stored as <ciphertext>|<iv>.
+    [Fact]
+    public void DecryptLoginState_WithLegacyCbcCookie_ThrowsFormatException()
+    {
+        using var aes = Aes.Create();
+        aes.Key = SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(TestLoginStateSecret));
+        aes.GenerateIV();
+        var plaintext = System.Text.Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new LoginState("s", "v", "https://example.com/callback", null, null)));
+        var ciphertext = aes.EncryptCbc(plaintext, aes.IV);
+        var legacyValue = $"{Convert.ToBase64String(ciphertext)}|{Convert.ToBase64String(aes.IV)}";
+
+        Assert.Throws<FormatException>(() => mLoginStateHandler.DecryptLoginState(legacyValue, TestLoginStateSecret));
+    }
+
+    [Fact]
+    public void CreateLoginStateCookie_UsesAFreshNonceForEachCookie()
+    {
+        Assert.NotEqual(EncryptForTest(TestLoginStateSecret), EncryptForTest(TestLoginStateSecret));
+    }
+
+    private static string EncryptForTest(string loginStateSecret)
+    {
+        var loginState = new LoginState("state123", "verifier123", "https://example.com/callback", "/dashboard", null);
+        var httpContext = TestUtils.setupHttpContext("example.com");
+        mLoginStateHandler.CreateLoginStateCookie(httpContext, loginState, loginStateSecret, true, null);
+
+        var cookie = httpContext.Response.Headers.GetCommaSeparatedValues("Set-Cookie").Single(c => c.StartsWith("login#state123#"));
+        return HttpUtility.UrlDecode(cookie.Split(";")[0].Split("=", 2)[1]);
     }
 }

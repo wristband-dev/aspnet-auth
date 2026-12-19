@@ -16,9 +16,11 @@ jobs:
   test:
     name: Test .NET ${{ matrix.dotnet }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    env:
+      HUSKY: 0
     strategy:
       matrix:
-        dotnet: ['8', '9', '10']
+        dotnet: ['8', '9', '10', '11']
         os: [ubuntu-latest, windows-latest]
     steps:
       - name: Checkout code
